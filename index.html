@@ -23,7 +23,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
   <h1 id="menuTitle">SKYLINE</h1>
   <p id="menuMsg" style="font-size:18px">Ready to start the game?</p>
   <div><button id="startBtn">START GAME</button></div>
-  <p style="margin-top:18px">Mouse: steer · Click: barrel roll · Hold click / Shift: afterburner</p>
+  <p style="margin-top:18px">Mouse or A/D + ↑/↓: steer · W/S: throttle · Click: barrel roll · Hold click / Shift: afterburner</p>
   <p>Right click / F: missile · W / S: throttle · Space: camera · Enter: start</p>
 </div>
 <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
@@ -597,6 +597,7 @@ addEventListener('mouseup', e => {
 });
 addEventListener('keydown', e => {
   keys[e.code] = true;
+  if (e.code.startsWith('Arrow')) e.preventDefault();
   if (e.code === 'Space') { e.preventDefault(); mode = (mode + 1) % 3; snapCam = true; }
   if (e.code === 'KeyF' && started) fire();
   if (e.code === 'Enter' && !started) startGame();
@@ -645,15 +646,21 @@ function update(dt) {
   // orientation vectors before steering (used for roll angle)
   up.set(0, 1, 0).applyQuaternion(S.q); right.set(1, 0, 0).applyQuaternion(S.q);
   const rollAngle = Math.atan2(-right.y, up.y); // + = banked right
-  const ease = 1 - Math.exp(-dt * 3.5); // stick eases toward the mouse, so turns ramp in and out
-  S.inX += ((started ? dz(mouse.x) : 0) - S.inX) * ease; S.inY += ((started ? dz(mouse.y) : 0) - S.inY) * ease;
+  const ease = 1 - Math.exp(-dt * 5); // stick eases toward the input, so turns ramp in and out
+  // mouse offset from screen centre, plus A/D or ←/→ and ↑/↓ on the keyboard (W/S stay throttle)
+  const kx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0), ky = (keys.ArrowDown ? 1 : 0) - (keys.ArrowUp ? 1 : 0);
+  const inX = started ? THREE.MathUtils.clamp(dz(mouse.x) + kx, -1, 1) : 0, inY = started ? THREE.MathUtils.clamp(dz(mouse.y) + ky, -1, 1) : 0;
+  S.inX += (inX - S.inX) * ease; S.inY += (inY - S.inY) * ease;
   const nx = S.inX, ny = S.inY;
-  let rollRate = -nx * 2.2, extra = 0;
-  if (S.rollLeft > 0) { extra = Math.min(S.rollLeft, 9 * dt); S.rollLeft -= extra; }
-  else if (Math.abs(nx) < .03) rollRate += rollAngle * 1.2; // gently level the wings
+  // the stick sets a BANK ANGLE, not a roll speed: hold it right = hold a right turn, let go = wings level
+  let rollRate = THREE.MathUtils.clamp((rollAngle - nx * 1.2) * 4, -3, 3), extra = 0;
+  if (S.rollLeft > 0) { extra = Math.min(S.rollLeft, 9 * dt); S.rollLeft -= extra; rollRate = 0; }
   const ceiling = Math.max(0, (S.pos.y - 650) / 120) * Math.max(0, fwd.y + .05); // soft altitude ceiling
-  te.set((-ny * 1.3 - ceiling) * dt, 0, rollRate * dt - extra); S.q.multiply(tq.setFromEuler(te));
-  if (S.rollLeft <= 0) S.q.premultiply(tq.setFromAxisAngle(WORLD_UP, -Math.sin(rollAngle) * .9 * dt * S.speed / 120)); // banked = turn
+  let pitchRate = -ny * 1.1;
+  if (Math.abs(ny) < .05 && S.rollLeft <= 0) pitchRate -= Math.asin(THREE.MathUtils.clamp(fwd.y, -1, 1)) * .8 * Math.max(0, Math.cos(rollAngle)); // stick centred: nose eases back to the horizon
+  if (pitchRate * fwd.y > 0) pitchRate *= 1 - THREE.MathUtils.smoothstep(Math.abs(fwd.y), .8, .95); // no loops past vertical: stops gimbal flips
+  te.set((pitchRate - ceiling) * dt, 0, rollRate * dt - extra); S.q.multiply(tq.setFromEuler(te));
+  if (S.rollLeft <= 0) S.q.premultiply(tq.setFromAxisAngle(WORLD_UP, -Math.sin(rollAngle) * 1.5 * dt * S.speed / 120)); // banked = turn
   S.q.normalize();
   fwd.set(0, 0, -1).applyQuaternion(S.q); up.set(0, 1, 0).applyQuaternion(S.q); right.set(1, 0, 0).applyQuaternion(S.q);
 
@@ -808,6 +815,22 @@ function drawCockpit(pitch, roll, heading) {
   });
   text('ENG  AB  MSL', W * .7 + 18 * DPR, r2 + 22 * DPR, 9, '#8fa', 'center');
 }
+function drawAim() { // gun reticle where your rounds go, and a stick dot showing how far you're steering
+  const p = ev.copy(fwd).multiplyScalar(400).add(S.pos).project(camera);
+  if (p.z < 1) {
+    const cx = (p.x + 1) / 2 * W, cy = (1 - p.y) / 2 * H, r = 9 * DPR;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { ctx.moveTo(cx + dx * r, cy + dy * r); ctx.lineTo(cx + dx * r * 1.8, cy + dy * r * 1.8); }
+    ctx.strokeStyle = 'rgba(20,24,40,.6)'; ctx.lineWidth = 4 * DPR; ctx.stroke(); // dark halo so it reads on bright sky
+    ctx.strokeStyle = '#fff6c8'; ctx.lineWidth = 2 * DPR; ctx.stroke();
+  }
+  const sx = W / 2 + S.inX * W * .5, sy = H / 2 + S.inY * H * .5;
+  ctx.beginPath(); ctx.arc(W / 2, H / 2, 5 * DPR, 0, Math.PI * 2); ctx.moveTo(W / 2, H / 2); ctx.lineTo(sx, sy);
+  ctx.strokeStyle = 'rgba(20,24,40,.45)'; ctx.lineWidth = 3.5 * DPR; ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 1.5 * DPR; ctx.stroke();
+  ctx.fillStyle = 'rgba(20,24,40,.6)'; ctx.fillRect(sx - 4.5 * DPR, sy - 4.5 * DPR, 9 * DPR, 9 * DPR);
+  ctx.fillStyle = '#fff'; ctx.fillRect(sx - 3 * DPR, sy - 3 * DPR, 6 * DPR, 6 * DPR);
+}
 function drawEnemyMarkers() { // red brackets on screen, arrows at the edge for enemies you can't see
   for (const E of enemies) {
     const p = ev.copy(E.pos).project(camera), behind = p.z > 1;
@@ -845,12 +868,13 @@ function drawHUD() {
     ctx.fillStyle = S.ab > .5 ? '#ff7a2a' : '#9fe'; ctx.fillRect(112 * DPR, (24 + 50 * (1 - S.throttle)) * DPR, 10 * DPR, 50 * S.throttle * DPR);
   }
   drawEnemyMarkers();
+  if (S.alive && started && mode !== 1) drawAim();
   if (S.hitT > 0) { S.hitT -= 1 / 60; ctx.fillStyle = `rgba(255,60,40,${S.hitT})`; ctx.fillRect(0, 0, W, H); } // red flash when hit
   const agl = S.pos.y - groundAt(S.pos.x, S.pos.z);
   if (S.alive && agl < 45 && fwd.y < -.1 && clock % .5 < .3) text('PULL UP', W / 2, H * .3, 22, '#ff4a3a', 'center');
   if (!S.alive) text('CRASHED', W / 2, H * .4, 30, '#fff', 'center');
-  ctx.fillStyle = 'rgba(15,18,30,.7)'; ctx.fillRect(W / 2 - 330 * DPR, H - 26 * DPR, 660 * DPR, 20 * DPR);
-  text(`MOUSE STEER · CLICK ROLL · HOLD AFTERBURNER · HOLD E GUN · RIGHT CLICK MISSILE · SPACE VIEW (${MODES[mode]})`, W / 2, H - 12 * DPR, 10, '#cfe', 'center');
+  ctx.fillStyle = 'rgba(15,18,30,.7)'; ctx.fillRect(W / 2 - 400 * DPR, H - 26 * DPR, 800 * DPR, 20 * DPR);
+  text(`MOUSE / A D ↑↓ STEER · W S THROTTLE · CLICK ROLL · HOLD AFTERBURNER · HOLD E GUN · RIGHT CLICK MISSILE · SPACE VIEW (${MODES[mode]})`, W / 2, H - 12 * DPR, 10, '#cfe', 'center');
 }
 
 // ---------- loop
