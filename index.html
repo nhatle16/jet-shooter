@@ -24,7 +24,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
   <p id="menuMsg" style="font-size:18px">Ready to start the game?</p>
   <div><button id="startBtn">START GAME</button></div>
   <p style="margin-top:18px">Mouse or A/D + ↑/↓: steer · W/S: throttle · Click: barrel roll · Hold click / Shift: afterburner</p>
-  <p>Right click / F: missile · W / S: throttle · Space: camera · Enter: start</p>
+  <p>Hold E: gun · Right click / F: missile · R: rain on/off · Space: camera · Enter: start</p>
 </div>
 <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
 <script type="module">
@@ -45,20 +45,43 @@ const rt = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.NearestFilter, m
 const maskRT = rt.clone(); // jet silhouette only (layer 1), for the outline
 const maskMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
 const postMat = new THREE.ShaderMaterial({
-  uniforms: { tDiffuse: { value: rt.texture }, tMask: { value: maskRT.texture }, res: { value: new THREE.Vector2(1, 1) } },
+  uniforms: { tDiffuse: { value: rt.texture }, tMask: { value: maskRT.texture }, res: { value: new THREE.Vector2(1, 1) },
+    uTint: { value: new THREE.Vector3(1, 1, 1) }, uGrey: { value: 0 }, uTime: { value: 0 }, uRain: { value: 0 }, uSpeed: { value: 0 }, uMist: { value: 0 },
+    sunUV: { value: new THREE.Vector2(.5, .5) }, sunVis: { value: 0 }, sunCol: { value: new THREE.Vector3(1, .85, .6) } },
   vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
   fragmentShader: `
-    uniform sampler2D tDiffuse, tMask; uniform vec2 res; varying vec2 vUv;
+    uniform sampler2D tDiffuse, tMask; uniform vec2 res, sunUV; uniform vec3 uTint, sunCol; uniform float uGrey, uTime, uRain, uSpeed, uMist, sunVis; varying vec2 vUv;
+    float h1(float x) { return fract(sin(x * 91.345) * 47453.5453); }
+    float lum(vec3 c) { return dot(c, vec3(.299, .587, .114)); }
     float bayer(vec2 p) {
       const float m[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
       ivec2 i = ivec2(mod(p, 4.)); return (m[i.x + i.y * 4] + .5) / 16.;
     }
     void main() {
       vec3 c = pow(max(texture2D(tDiffuse, vUv).rgb, 0.), vec3(1. / 2.2)); // target holds linear colour
-      float l = dot(c, vec3(.299, .587, .114));
+      c *= uTint; c = mix(c, vec3(lum(c)), uGrey);                       // time of day and weather grade
+      vec2 gp = (floor(vUv * res) + .5) / res, asp = vec2(res.x / res.y, 1.); // effects work in game pixels, so they stay chunky
+      if (sunVis > 0.) {                                                  // sun glare + light shafts through gaps in clouds and hills
+        float r = length((gp - sunUV) * asp);
+        c += sunCol * exp(-r * 7.) * .45 * sunVis;
+        if (r < .65) { // shafts: march toward the sun counting bright sky (linear lum .79-.94 = sRGB .9-.97)
+          float acc = 0.;
+          for (int i = 0; i < 10; i++) acc += smoothstep(.79, .94, lum(texture2D(tDiffuse, mix(gp, sunUV, float(i) * .1)).rgb));
+          c += sunCol * acc * .1 * exp(-r * 2.2) * .3 * sunVis;
+        }
+      }
+      c = mix(c, vec3(.98, .88, .86), uMist);                             // inside a cloud
+      float l = lum(c);
       c = mix(vec3(l), c, 1.06);                                          // muted, like the reel
       c = (c - .5) * 1.0 + .51;                                           // soft contrast, slightly lifted (haze)
       c = mix(c, c * vec3(.82, .8, 1.12), smoothstep(.5, .15, l) * .4);   // purple-blue shadows
+      vec2 rp = floor(vUv * res); rp.x += floor(rp.y * .3);              // rain: slanted streaks falling in their own pixel columns
+      float hc = h1(rp.x * 1.31);
+      float rn = step(.55, hc) * step(mod(rp.y + uTime * (260. + hc * 160.) + hc * 500., 70. + hc * 90.), 5.);
+      c = mix(c, vec3(.82, .86, .94), rn * uRain * .55);
+      vec2 q = (gp - .5) * asp; float sr = length(q);                     // afterburner speed lines streaming out from the centre
+      float hb = h1(floor(atan(q.y, q.x) / 6.2832 * 360.) + floor(uTime * 24.) * .137), st = .42 + fract(hb * 7.3) * .4;
+      c = mix(c, vec3(1.), step(.93, hb) * step(st, sr) * step(sr, st + .06 + hb * .1) * uSpeed * .7);
       const float L = 8.;                                                 // colour steps per channel
       c = floor(c * L + .5 + (bayer(floor(vUv * res)) - .5) * .4) / L;  // dither strength 0.4: only right at band edges
       // 1-pixel ink outline around the jet: outside its silhouette, touching it
@@ -89,9 +112,11 @@ addEventListener('resize', resize); resize();
 const SIZE = 7200;
 const FOG = 0xf6d6b8;
 scene.fog = new THREE.Fog(FOG, 260, 2700); // thick warm haze like the reel: distant land fades to peach
-scene.add(new THREE.HemisphereLight(0xffe9d6, 0x5a6b88, 1.4));
+const hemi = new THREE.HemisphereLight(0xffe9d6, 0x5a6b88, 1.4); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffd2a6, 2.4);
 sun.position.set(-600, 500, 400); scene.add(sun);
+const ATM = { tod: 0, rain: 0, rainTarget: 0, shake: 0, mist: 0 }; // tod 0 = golden afternoon → 1 = dusk over a round
+const GLARE_DIR = new V3(.405, .06, -.914).normalize(); // the bright patch painted into the sky dome
 
 function hash(x, z) { const n = Math.sin(x * 127.1 + z * 311.7) * 43758.5453; return n - Math.floor(n); }
 function vnoise(x, z) {
@@ -272,9 +297,8 @@ const waterMat = new THREE.ShaderMaterial({
 }
 
 // clouds: long soft banks of overlapping blobs, drawn as one instanced mesh
-const cloudPos = [];
+const cloudPos = [], blobs = [];
 {
-  const blobs = [];
   for (let k = 0; k < 250; k++) { // cloud banks, scaled with the map area
     const cx = (Math.random() - .5) * SIZE * 1.2, cy = 70 + Math.random() * 130, cz = (Math.random() - .5) * SIZE * 1.2;
     cloudPos.push(new V3(cx, cy, cz));
@@ -294,7 +318,7 @@ const cloudPos = [];
     fog: true,
     vertexShader: `
       #include <fog_pars_vertex>
-      varying vec3 vN, vV; varying float vNoise;
+      varying vec3 vN, vV; varying float vNoise, vDist;
       float h3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
       float n3(vec3 p) {
         vec3 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
@@ -308,6 +332,7 @@ const cloudPos = [];
         vec4 wp = modelMatrix * instanceMatrix * vec4(position * (1. + (nz - .5) * .4), 1.); // lumpy, billowy outline
         vN = normalize(normal / vec3(1.3, .55, 1.));
         vV = normalize(cameraPosition - wp.xyz); // instances are only scaled (1.3, .55, 1) x size, never rotated
+        vDist = distance(cameraPosition, wp.xyz);
         vec4 mvPosition = viewMatrix * wp;
         gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
@@ -315,8 +340,11 @@ const cloudPos = [];
     fragmentShader: `
       #include <fog_pars_fragment>
       uniform vec3 cShadow, cMid, cLight, cTop, sunDir;
-      varying vec3 vN, vV; varying float vNoise;
+      varying vec3 vN, vV; varying float vNoise, vDist;
       void main() {
+        const float bm[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
+        ivec2 bi = ivec2(mod(gl_FragCoord.xy, 4.));
+        if (smoothstep(10., 70., vDist) <= (bm[bi.x + bi.y * 4] + .5) / 16.) discard; // thins to a checker as you fly in, so you can see through
         vec3 N = normalize(vN);
         float t = (dot(N, sunDir) * .5 + .5) * .55 + (N.y * .5 + .5) * .45 + (vNoise - .5) * .35;
         t -= (1. - abs(dot(N, normalize(vV)))) * .3; // edges turn pinker from any angle
@@ -388,7 +416,7 @@ const ditherFade = sh => {
     diffuseColor.a = 1.;`);
 };
 const puffs = [];
-for (let i = 0; i < 360; i++) {
+for (let i = 0; i < 600; i++) {
   const mat = new THREE.MeshLambertMaterial({ flatShading: true });
   mat.onBeforeCompile = ditherFade;
   const m = new THREE.Mesh(puffGeo, mat);
@@ -414,11 +442,40 @@ function updatePuffs(dt) {
     p.m.material.opacity = t < .25 ? 1 : t < .6 ? 1 - (t - .25) / .35 * .5 : .5 * (1 - t) / .4; // solid → 50% checker → gone
   }
 }
-function explode(pos, big) {
-  const n = big ? 30 : 14, r = big ? 30 : 14;
-  for (let i = 0; i < n; i++) {
-    const v = new V3(Math.random() - .5, Math.random() * .8, Math.random() - .5).normalize().multiplyScalar(r * (.4 + Math.random()));
-    puff(pos, v, 1 + Math.random() * 1.2, big ? 3 : 1.5, big ? 14 : 7, i % 3 ? 0xffb347 : 0xfff2a0, 0x4a4040);
+const rnd = (v, k) => v.set(Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize().multiplyScalar(k * (.3 + Math.random() * .7));
+const debris = [], debrisGeo = new THREE.BoxGeometry(.9, .35, 1.4), debrisMats = [0x2b2f38, 0x7a2a26, 0x4a4a52].map(c => new THREE.MeshLambertMaterial({ color: c, flatShading: true }));
+function splash(pos, k) { // white column plus a ring of spray
+  for (let i = 0; i < 12 * k; i++) puff(tv.set(pos.x + (Math.random() - .5) * 6, .5, pos.z + (Math.random() - .5) * 6), tb.set((Math.random() - .5) * 10, 40 + Math.random() * 45, (Math.random() - .5) * 10).multiplyScalar(k), 1.4 + Math.random() * .6, 1.5 * k, 5 * k, 0xffffff, 0xcfe4ea, 1.6);
+  for (let i = 0; i < 10 * k; i++) { const a = i / (10 * k) * Math.PI * 2; puff(tv.set(pos.x, .5, pos.z), tb.set(Math.cos(a) * 30, 8, Math.sin(a) * 30).multiplyScalar(k), 1, k, 3 * k, 0xffffff, 0xd6eef2, 2.5); }
+}
+function explode(pos, big, vel = ZERO) {
+  if (pos.y < 10 && height(pos.x, pos.z) < 0) splash(pos, big ? 1 : .6);
+  const cd = pos.distanceTo(camera.position); if (big && cd < 400) ATM.shake = Math.max(ATM.shake, 2.5 * (1 - cd / 400)); // nearby blasts shake the view
+  if (!big) { // missile hitting the ground
+    for (let i = 0; i < 14; i++) puff(pos, rnd(tv, 14).setY(Math.abs(tv.y)), 1 + Math.random(), 1.5, 7, i % 3 ? 0xffb347 : 0xfff2a0, 0x4a4040);
+    return;
+  }
+  const iv = tb.copy(vel).multiplyScalar(.5); // the wreck keeps some of the jet's momentum
+  puff(pos, iv, .2, 5, 20, 0xffffff, 0xffe9a0, 0); // white flash
+  for (let i = 0; i < 16; i++) puff(pos, rnd(tv, 22).add(iv), .7 + Math.random() * .4, 3, 9 + Math.random() * 3, 0xfff2a0, 0xb07a5a, 3, 0xff8a2a); // fireball
+  for (let i = 0; i < 10; i++) puff(pos, rnd(tv, 9).add(iv).setY(Math.abs(tv.y) + 5), 2.4 + Math.random(), 2, 10, 0xff9a3a, 0x6a6068, 1.2, 0x8a6a62); // smoke: starts as fire, darkens as it rises
+  for (let i = 0; i < 7; i++) {
+    const m = new THREE.Mesh(debrisGeo, debrisMats[i % 3]); m.position.copy(pos); m.scale.setScalar(.6 + Math.random() * .8); scene.add(m);
+    const v = rnd(new V3(), 45); v.y = Math.abs(v.y) * .5 + 10; // flung outward and up, then falls
+    debris.push({ m, vel: v.add(iv), spin: rnd(new V3(), 8), life: 4, smoke: 0 });
+  }
+}
+function updateDebris(dt) {
+  for (let i = debris.length - 1; i >= 0; i--) {
+    const D = debris[i], p = D.m.position;
+    D.vel.y -= 50 * dt; D.vel.multiplyScalar(1 - dt * .4); p.addScaledVector(D.vel, dt); D.life -= dt;
+    D.m.rotation.x += D.spin.x * dt; D.m.rotation.y += D.spin.y * dt; D.m.rotation.z += D.spin.z * dt;
+    if ((D.smoke -= dt) <= 0) { D.smoke = .05; puff(p, ZERO, 1.1, .8, 3, 0xff9a3a, 0x3a3438, 1, 0x5a4a4a); } // burning smoke trail
+    const g = height(p.x, p.z);
+    if (p.y < Math.max(0, g) || D.life <= 0) {
+      if (p.y < 1 && g < 0) for (let k = 0; k < 5; k++) puff(p, tv.set((Math.random() - .5) * 8, 14 + Math.random() * 12, (Math.random() - .5) * 8), .9, .8, 2.2, 0xffffff, 0xcfe8f0, 2); // splash
+      scene.remove(D.m); debris.splice(i, 1);
+    }
   }
 }
 
@@ -449,7 +506,7 @@ function makeTrail() {
   g.setIndex(idx); g.setAttribute('position', new THREE.BufferAttribute(verts, 3)); g.setAttribute('age', new THREE.BufferAttribute(age, 1));
   const mesh = new THREE.Mesh(g, trailMat);
   mesh.frustumCulled = false; scene.add(mesh);
-  return { N, pos, verts, g, count: 0 };
+  return { N, pos, verts, g, mesh, count: 0 };
 }
 const ta = new V3(), tb = new V3(), tside = new V3(), tview = new V3();
 function buildRibbon(t) { // widen each point sideways, perpendicular to the trail and to the view, so it always faces the camera
@@ -472,6 +529,26 @@ function trailHead(t, p, shift) {
   t.pos[0] = p.x; t.pos[1] = p.y; t.pos[2] = p.z;
 }
 
+const shadowGeo = new THREE.ShapeGeometry(new THREE.Shape([[0, -8.6], [.7, -4.6], [4.6, 1.4], [4.6, 2.3], [1.4, 2.8], [3.1, 3.7], [3.1, 4.4], [.8, 5.6], [-.8, 5.6], [-3.1, 4.4], [-3.1, 3.7], [-1.4, 2.8], [-4.6, 2.3], [-4.6, 1.4], [-.7, -4.6]].map(([x, y]) => new THREE.Vector2(x, y)))).rotateX(Math.PI / 2);
+function makeShadow() {
+  const mat = new THREE.MeshBasicMaterial({ color: 0x1a1f3a, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  mat.onBeforeCompile = ditherFade;
+  const m = new THREE.Mesh(shadowGeo, mat); scene.add(m); return m;
+}
+const shDir = new V3();
+function placeShadow(m, pos, f, visible) {
+  // shortcut: cast from a light just behind the camera, not the scene sun, so the shadow always lands ahead of the jet where you can see it
+  camera.getWorldDirection(shDir).setY(0).normalize();
+  let g = groundAt(pos.x, pos.z), agl = pos.y - g;
+  for (let k = 0; k < 2; k++) { g = groundAt(pos.x + shDir.x * agl * 1.5, pos.z + shDir.z * agl * 1.5); agl = Math.max(0, pos.y - g); } // settle onto the ground it falls on
+  m.visible = visible && agl < 320;
+  if (!m.visible) return;
+  m.position.set(pos.x + shDir.x * agl * 1.5, g + .6, pos.z + shDir.z * agl * 1.5); m.rotation.set(0, Math.atan2(-f.x, -f.z), 0);
+  m.scale.setScalar(JS * (1 + agl / 600)); // a little bigger and softer the higher you are
+  m.material.opacity = .55 * (1 - agl / 320);
+}
+const jetShadow = makeShadow();
+
 const missiles = [];
 const missileGeo = new THREE.CylinderGeometry(.15, .15, 1.8, 6).rotateX(Math.PI / 2);
 const missileMat = new THREE.MeshLambertMaterial({ color: 0xdfe4ea });
@@ -491,6 +568,7 @@ function updateGun(dt) { // hold E: twin cannons, 12 rounds/s; 4 hits down an en
     m.position.copy(S.pos).addScaledVector(right, gunSide * 1.2).addScaledVector(fwd, 3); scene.add(m);
     const v = fwd.clone().add(tv.set(Math.random() - .5, Math.random() - .5, Math.random() - .5).multiplyScalar(.008)).normalize().multiplyScalar(S.speed + 650);
     rounds.push({ m, vel: v, life: 1.3, prev: m.position.clone() });
+    puff(m.position, tb.copy(fwd).multiplyScalar(S.speed), .06, 1.3, .5, 0xffffff, 0xffd060, 0); // muzzle flash
   }
   for (let i = rounds.length - 1; i >= 0; i--) {
     const R = rounds[i]; R.prev.copy(R.m.position); R.m.position.addScaledVector(R.vel, dt); R.life -= dt;
@@ -499,7 +577,8 @@ function updateGun(dt) { // hold E: twin cannons, 12 rounds/s; 4 hits down an en
     for (let j = enemies.length - 1; j >= 0; j--) { // segment test so fast rounds can't tunnel through
       const E = enemies[j], t = THREE.MathUtils.clamp(ew.copy(E.pos).sub(R.prev).dot(seg) / sl, 0, 1);
       if (ew.copy(R.prev).addScaledVector(seg, t).distanceTo(E.pos) < 5) {
-        hit = true; puff(E.pos, tv.set(0, 0, 0), .35, .5, 2, 0xffe08a, 0x6a5a5a);
+        hit = true; puff(E.pos, tb.copy(E.dir).multiplyScalar(E.speed), .35, .5, 2, 0xffe08a, 0x6a5a5a);
+        for (let k = 0; k < 6; k++) puff(ew.copy(R.prev).addScaledVector(seg, t), rnd(tv, 40).addScaledVector(E.dir, E.speed), .22, .45, .1, 0xffffd0, 0xff7a2a, 4); // sparks
         if (--E.hp <= 0) { killEnemy(j, true); kills++; }
         break;
       }
@@ -509,14 +588,18 @@ function updateGun(dt) { // hold E: twin cannons, 12 rounds/s; 4 hits down an en
 }
 function spawnEnemy() {
   const e = makeJet([0xc8443a, 0xe2684e, 0x7a2a26]);
-  e.g.scale.set(JS * .85, JS, JS); e.glow.visible = false; scene.add(e.g);
+  e.g.scale.set(JS * .85, JS, JS); for (const c of e.glow.children) c.scale.z = .45; scene.add(e.g); // flame lit so they're easy to spot
   const ang = Math.random() * Math.PI * 2, dist = 700 + Math.random() * 500, lim = SIZE * .45;
   const pos = new V3(THREE.MathUtils.clamp(S.pos.x + Math.cos(ang) * dist, -lim, lim), 0, THREE.MathUtils.clamp(S.pos.z + Math.sin(ang) * dist, -lim, lim));
   pos.y = Math.max(S.pos.y + (Math.random() - .5) * 120, groundAt(pos.x, pos.z) + 90);
   const dir = S.pos.clone().sub(pos).setY(0).normalize().applyAxisAngle(WORLD_UP, (Math.random() - .5) * 2); // roughly your way, not head-on
-  enemies.push({ e, pos, dir, q: new THREE.Quaternion(), bank: 0, speed: 55 + Math.random() * 15, hp: 4, cool: 2 + Math.random() * 2 });
+  enemies.push({ e, pos, dir, q: new THREE.Quaternion(), bank: 0, speed: 55 + Math.random() * 15, hp: 4, cool: 2 + Math.random() * 2, trails: [makeTrail(), makeTrail()], tt: 0, shadow: makeShadow() });
 }
-function killEnemy(i, boom) { const E = enemies[i]; if (boom) explode(E.pos, true); scene.remove(E.e.g); enemies.splice(i, 1); }
+function killEnemy(i, boom) {
+  const E = enemies[i]; if (boom) explode(E.pos, true, tv.copy(E.dir).multiplyScalar(E.speed).clone());
+  scene.remove(E.e.g, E.shadow); for (const t of E.trails) { scene.remove(t.mesh); t.g.dispose(); }
+  enemies.splice(i, 1);
+}
 function clearEnemies() {
   while (enemies.length) killEnemy(0, false);
   for (const b of bullets) scene.remove(b.m); bullets.length = 0; for (const r of rounds) scene.remove(r.m); rounds.length = 0; enemyTimer = 4;
@@ -534,6 +617,9 @@ function updateEnemies(dt) {
     E.pos.addScaledVector(E.dir, E.speed * dt);
     E.q.setFromRotationMatrix(m4.lookAt(ZERO, E.dir, WORLD_UP)).multiply(tq.setFromAxisAngle(Z_AXIS, E.bank));
     E.e.g.position.copy(E.pos); E.e.g.quaternion.copy(E.q);
+    E.tt += dt; const shift = E.tt > .04; if (shift) E.tt = 0;
+    E.trails.forEach((t, k) => trailHead(t, ex.set(k ? 4 : -4, 0, 2.8).multiplyScalar(JS).applyQuaternion(E.q).add(E.pos), shift));
+    placeShadow(E.shadow, E.pos, E.dir, true);
     // shoot when you are within 520 units and inside ~20° of its nose
     if ((E.cool -= dt) <= 0 && S.alive && dist < 520 && E.dir.dot(ev.copy(S.pos).sub(E.pos).normalize()) > .94) {
       E.cool = 1.1 + Math.random() * .7;
@@ -550,8 +636,8 @@ function updateEnemies(dt) {
     const seg = ev.copy(B.m.position).sub(B.prev), t = THREE.MathUtils.clamp(ew.copy(S.pos).sub(B.prev).dot(seg) / Math.max(seg.lengthSq(), 1e-6), 0, 1);
     const hit = S.alive && ew.copy(B.prev).addScaledVector(seg, t).distanceTo(S.pos) < 4.5;
     if (hit) {
-      S.hp -= 12; S.hitT = .25; puff(B.m.position, tv.set(0, 0, 0), .4, .6, 2.2, 0xffe08a, 0xff6a3a);
-      if (S.hp <= 0) { explode(S.pos, true); S.alive = false; S.deadT = 2.5; jet.g.visible = false; }
+      S.hp -= 12; S.hitT = .25; ATM.shake = Math.max(ATM.shake, 1); puff(B.m.position, tv.set(0, 0, 0), .4, .6, 2.2, 0xffe08a, 0xff6a3a);
+      if (S.hp <= 0) { explode(S.pos, true, tv.copy(fwd).multiplyScalar(S.speed).clone()); S.alive = false; S.deadT = 2.5; jet.g.visible = false; }
     }
     if (hit || B.life <= 0) { scene.remove(B.m); bullets.splice(i, 1); }
   }
@@ -560,7 +646,7 @@ function updateEnemies(dt) {
 // ---------- state & input
 const S = { pos: new V3(), q: new THREE.Quaternion(), speed: 100, throttle: .55, ab: 0, alive: true, deadT: 0, rollLeft: 0, cooldown: 0, inX: 0, inY: 0 };
 const MODES = ['CHASE', 'COCKPIT', 'TOP'];
-let mode = 0, snapCam = true, started = false, trailTimer = 0, abTimer = 0, clock = 0;
+let mode = 0, snapCam = true, started = false, trailTimer = 0, abTimer = 0, clock = 0, sprayT = 0;
 const keys = {}, mouse = { x: 0, y: 0, down: false, downAt: 0 };
 const fwd = new V3(), up = new V3(), right = new V3(), WORLD_UP = new V3(0, 1, 0);
 const tq = new THREE.Quaternion(), te = new THREE.Euler(), tv = new V3();
@@ -575,7 +661,33 @@ respawn();
 
 const intro = document.getElementById('intro');
 let flightT = 0; // seconds survived this game
-function startGame() { respawn(); flightT = 0; kills = 0; started = true; intro.classList.add('hidden'); }
+function startGame() { respawn(); flightT = 0; kills = 0; started = true; ATM.rainTarget = Math.random() < .35 ? 1 : 0; intro.classList.add('hidden'); } // ~1 round in 3 is rainy
+const C = c => new THREE.Color(c), lerp3 = (a, b, c, t1, t2) => tc.copy(a).lerp(b, t1).lerp(c, t2);
+const tc = new THREE.Color(), ATMC = {
+  fog: [C(FOG), C(0xe8b8aa), C(0xa6a4b2)], sky: [C(0xffffff), C(0xf2c8cc), C(0x9c9cac)],
+  sun: [C(0xffd2a6), C(0xffa070), C(0xc8c4d0)], hemi: [C(0xffe9d6), C(0xd8c0d0), C(0xc0c4d0)],
+  tint: [C(0xffffff), C(0xf0e4f0), C(0xdde0ea)], glare: [C(0xffd99a), C(0xff9a5a), C(0xffffff)],
+};
+function updateAtmosphere(dt) {
+  ATM.tod = started ? Math.min(1, flightT / 240) : 0; // 4 minutes from golden afternoon to dusk
+  ATM.rain += (ATM.rainTarget - ATM.rain) * Math.min(1, dt * .4);
+  ATM.shake *= Math.exp(-dt * 6);
+  const t = ATM.tod, r = ATM.rain, P = postMat.uniforms;
+  scene.fog.color.copy(lerp3(...ATMC.fog, t, r * .85)); scene.fog.near = 260 - 170 * r; scene.fog.far = 2700 - 1550 * r; // rain pulls grey banks in close
+  sky.material.color.copy(lerp3(...ATMC.sky, t, r * .85));
+  sun.color.copy(lerp3(...ATMC.sun, t, r)); sun.intensity = (2.4 - .8 * t) * (1 - .45 * r);
+  hemi.color.copy(lerp3(...ATMC.hemi, t, r)); hemi.intensity = 1.4 - .35 * t - .2 * r;
+  const ti = lerp3(...ATMC.tint, t, r); P.uTint.value.set(ti.r, ti.g, ti.b); P.uGrey.value = .35 * r;
+  P.uTime.value = clock; P.uRain.value = r; P.uSpeed.value = S.alive && mode !== 1 ? Math.max(0, S.ab - .3) / .7 : 0;
+  // in-cloud mist: how deep the camera sits inside the nearest cloud blob
+  let m = 0; const cp = camera.position;
+  for (const [x, y, z, sz] of blobs) { const e = ((cp.x - x) / (sz * 1.3)) ** 2 + ((cp.y - y) / (sz * .55)) ** 2 + ((cp.z - z) / sz) ** 2; if (e < 1.4) m = Math.max(m, Math.min(1, (1.4 - e) / .8)); }
+  ATM.mist += (m - ATM.mist) * Math.min(1, dt * 6); P.uMist.value = ATM.mist * .85;
+  // glare: project the painted sun patch to the screen
+  const sp = tv.copy(GLARE_DIR).multiplyScalar(5000).add(cp).project(camera), facing = camera.getWorldDirection(ew).dot(GLARE_DIR);
+  P.sunUV.value.set((sp.x + 1) / 2, (sp.y + 1) / 2); P.sunVis.value = sp.z < 1 && facing > 0 ? Math.min(1, facing * 1.6) * (1 - r) * (1 - ATM.mist) : 0;
+  const gc = lerp3(...ATMC.glare, t, r); P.sunCol.value.set(gc.r, gc.g, gc.b);
+}
 function gameOver() { // ask again after every crash; the jet keeps flying hands-off behind the menu
   started = false; mouse.down = false; respawn();
   document.getElementById('menuTitle').textContent = 'GAME OVER';
@@ -601,6 +713,7 @@ addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); mode = (mode + 1) % 3; snapCam = true; }
   if (e.code === 'KeyF' && started) fire();
   if (e.code === 'Enter' && !started) startGame();
+  if (e.code === 'KeyR') ATM.rainTarget = ATM.rainTarget ? 0 : 1; // toggle rain
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouse.down = false; });
@@ -623,6 +736,7 @@ const dz = v => { const a = Math.abs(v); return a < .06 ? 0 : Math.sign(v) * Mat
 function update(dt) {
   S.cooldown -= dt;
   updatePuffs(dt);
+  updateDebris(dt);
   updateEnemies(dt);
   for (let i = missiles.length - 1; i >= 0; i--) {
     const M = missiles[i];
@@ -639,7 +753,7 @@ function update(dt) {
       explode(M.m.position, false); scene.remove(M.m); missiles.splice(i, 1);
     }
   }
-  if (!S.alive) { if ((S.deadT -= dt) <= 0) started ? gameOver() : respawn(); return; } // attract-mode crashes just respawn
+  if (!S.alive) { jetShadow.visible = false; if ((S.deadT -= dt) <= 0) started ? gameOver() : respawn(); return; } // attract-mode crashes just respawn
   if (started) flightT += dt;
   updateGun(dt);
 
@@ -674,6 +788,11 @@ function update(dt) {
   S.pos.addScaledVector(fwd, S.speed * dt);
 
   jet.g.position.copy(S.pos); jet.g.quaternion.copy(S.q);
+  placeShadow(jetShadow, S.pos, fwd, true);
+  if (S.pos.y < 24 && height(S.pos.x, S.pos.z) < 0 && (sprayT -= dt) <= 0) { // skimming the sea kicks up spray
+    sprayT = .015; const k = 1 - S.pos.y / 24;
+    for (let i = 0; i < 2; i++) puff(tv.set(S.pos.x + (Math.random() - .5) * 5, .4, S.pos.z + (Math.random() - .5) * 5), tb.copy(fwd).multiplyScalar(S.speed * .25).add(ew.set((Math.random() - .5) * 12, 6 + Math.random() * 16 * k, (Math.random() - .5) * 12)), .8, .3 + .5 * k, .8 + 2 * k, 0xffffff, 0xd6eef2, 2);
+  }
   for (const c of jet.glow.children) c.scale.z = .25 + S.ab * .45; // stretch each flame from its own nozzle (scaling the group moved them off the jet)
   jet.glow.visible = S.ab > .05;
 
@@ -691,7 +810,7 @@ function update(dt) {
   }
 
   if (S.pos.y < groundAt(S.pos.x, S.pos.z) + 1.5) {
-    explode(S.pos, true); S.alive = false; S.deadT = 2.5; jet.g.visible = false;
+    explode(S.pos, true, tv.copy(fwd).multiplyScalar(S.speed).clone()); S.alive = false; S.deadT = 2.5; jet.g.visible = false;
   }
 }
 
@@ -716,6 +835,7 @@ function updateCamera(dt) {
     camera.lookAt(S.pos);
   }
   snapCam = false;
+  if (ATM.shake > .01) camera.position.add(tv.set(Math.random() - .5, Math.random() - .5, Math.random() - .5).multiplyScalar(ATM.shake));
   sky.position.copy(camera.position);
 }
 
@@ -873,16 +993,17 @@ function drawHUD() {
   const agl = S.pos.y - groundAt(S.pos.x, S.pos.z);
   if (S.alive && agl < 45 && fwd.y < -.1 && clock % .5 < .3) text('PULL UP', W / 2, H * .3, 22, '#ff4a3a', 'center');
   if (!S.alive) text('CRASHED', W / 2, H * .4, 30, '#fff', 'center');
-  ctx.fillStyle = 'rgba(15,18,30,.7)'; ctx.fillRect(W / 2 - 400 * DPR, H - 26 * DPR, 800 * DPR, 20 * DPR);
-  text(`MOUSE / A D ↑↓ STEER · W S THROTTLE · CLICK ROLL · HOLD AFTERBURNER · HOLD E GUN · RIGHT CLICK MISSILE · SPACE VIEW (${MODES[mode]})`, W / 2, H - 12 * DPR, 10, '#cfe', 'center');
+  ctx.fillStyle = 'rgba(15,18,30,.7)'; ctx.fillRect(W / 2 - 440 * DPR, H - 26 * DPR, 880 * DPR, 20 * DPR);
+  text(`MOUSE / A D ↑↓ STEER · W S THROTTLE · CLICK ROLL · HOLD AFTERBURNER · HOLD E GUN · RIGHT CLICK MISSILE · R RAIN · SPACE VIEW (${MODES[mode]})`, W / 2, H - 12 * DPR, 10, '#cfe', 'center');
 }
 
 // ---------- loop
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(.05, (now - last) / 1000); last = now; clock += dt;
-  update(dt); updateCamera(dt); trails.forEach(buildRibbon); // ribbons face the camera of this frame
+  update(dt); updateCamera(dt); trails.forEach(buildRibbon); for (const E of enemies) E.trails.forEach(buildRibbon); // ribbons face the camera of this frame
   waterMat.uniforms.time.value = clock;
+  updateAtmosphere(dt);
   renderer.setRenderTarget(rt); renderer.render(scene, camera);
   scene.overrideMaterial = maskMat; camera.layers.set(1);
   renderer.setRenderTarget(maskRT); renderer.render(scene, camera);
