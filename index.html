@@ -11,6 +11,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 #intro{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;background:rgba(30,20,50,.4);text-align:center;user-select:none}
 #intro.hidden{display:none}
 #intro button{margin:22px 8px 6px;font:bold 18px ui-monospace,Menlo,monospace;letter-spacing:.15em;color:#3a2140;background:#ffd9a0;border:0;padding:12px 30px;box-shadow:0 4px 0 #b05a3c;cursor:pointer}
+#intro #musicBtn{font-size:13px;padding:8px 14px;background:#e8d0f0;box-shadow:0 4px 0 #7a5a9a}
 #intro button:hover{background:#ffe8c4}
 #intro button:active{transform:translateY(3px);box-shadow:0 1px 0 #b05a3c}
 #intro h1{font-size:46px;letter-spacing:.25em;margin:0 0 14px;text-shadow:0 4px 0 #b05a3c}
@@ -22,9 +23,9 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 <div id="intro">
   <h1 id="menuTitle">SKYLINE</h1>
   <p id="menuMsg" style="font-size:18px">Ready to start the game?</p>
-  <div><button id="startBtn">START GAME</button></div>
+  <div><button id="startBtn">START GAME</button><button id="musicBtn">♪ MUSIC ON</button></div>
   <p style="margin-top:18px">Mouse or A/D + ↑/↓: steer · W/S: throttle · Click: barrel roll · Hold click / Shift: afterburner</p>
-  <p>Hold E: gun · Right click / F: missile · R: rain on/off · Space: camera · Enter: start</p>
+  <p>Hold E: gun · Right click / F: missile · R: rain on/off · M: music · Space: camera · Enter: start</p>
 </div>
 <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
 <script type="module">
@@ -660,8 +661,32 @@ function respawn() {
 respawn();
 
 const intro = document.getElementById('intro');
+// ---------- menu soundtrack: loops on the start / game-over menu, fades out in flight
+const music = (() => {
+  const audio = new Audio('Prepare_for_Takeoff.mp3'), musicBtn = document.getElementById('musicBtn');
+  audio.loop = true; audio.volume = 0;
+  let on = localStorage.getItem('skylineMusic') !== 'off', menu = true, fade = 0;
+  function update() {
+    const want = on && menu;
+    musicBtn.textContent = on ? '♪ MUSIC ON' : '♪ MUSIC OFF';
+    if (want && audio.paused) audio.play().catch(() => {}); // blocked until the first click / key press; retried below
+    clearInterval(fade);
+    fade = setInterval(() => { // ~0.6 s fade in or out
+      audio.volume = Math.max(0, Math.min(.6, audio.volume + (want ? .03 : -.03)));
+      if (!want && audio.volume === 0) audio.pause();
+      if (audio.volume === (want ? .6 : 0)) clearInterval(fade);
+    }, 20);
+  }
+  musicBtn.addEventListener('click', () => { music.toggle(); musicBtn.blur(); });
+  for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { if (on && menu && audio.paused) update(); }, { capture: true });
+  return {
+    menu(v) { menu = v; update(); },
+    toggle() { on = !on; localStorage.setItem('skylineMusic', on ? 'on' : 'off'); update(); },
+  };
+})();
+music.menu(true);
 let flightT = 0; // seconds survived this game
-function startGame() { respawn(); flightT = 0; kills = 0; started = true; ATM.rainTarget = Math.random() < .35 ? 1 : 0; intro.classList.add('hidden'); } // ~1 round in 3 is rainy
+function startGame() { respawn(); flightT = 0; kills = 0; started = true; ATM.rainTarget = Math.random() < .35 ? 1 : 0; intro.classList.add('hidden'); music.menu(false); } // ~1 round in 3 is rainy
 const C = c => new THREE.Color(c), lerp3 = (a, b, c, t1, t2) => tc.copy(a).lerp(b, t1).lerp(c, t2);
 const tc = new THREE.Color(), ATMC = {
   fog: [C(FOG), C(0xe8b8aa), C(0xa6a4b2)], sky: [C(0xffffff), C(0xf2c8cc), C(0x9c9cac)],
@@ -692,7 +717,7 @@ function gameOver() { // ask again after every crash; the jet keeps flying hands
   started = false; mouse.down = false; respawn();
   document.getElementById('menuTitle').textContent = 'GAME OVER';
   document.getElementById('menuMsg').textContent = `You flew ${flightT.toFixed(1)} s and shot down ${kills} enem${kills === 1 ? 'y' : 'ies'}. Start a new game?`;
-  intro.classList.remove('hidden');
+  intro.classList.remove('hidden'); music.menu(true);
 }
 document.getElementById('startBtn').addEventListener('click', startGame);
 addEventListener('mousemove', e => { mouse.x = e.clientX / innerWidth * 2 - 1; mouse.y = e.clientY / innerHeight * 2 - 1; });
@@ -713,6 +738,7 @@ addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); mode = (mode + 1) % 3; snapCam = true; }
   if (e.code === 'KeyF' && started) fire();
   if (e.code === 'Enter' && !started) startGame();
+  if (e.code === 'KeyM') music.toggle();
   if (e.code === 'KeyR') ATM.rainTarget = ATM.rainTarget ? 0 : 1; // toggle rain
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
